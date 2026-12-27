@@ -74,6 +74,40 @@ def find_latest(today: dt.date, days_back: int = 10):
     sys.exit("Aucune édition trouvée. Derniers essais :\n" + "\n".join(errors[-8:]))
 
 
+STAT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(points?|pts|ppg|rebounds?|rpg|reb|assists?|apg|ast|blocks?|bpg|blk|steals?|spg|stl)\b",
+    re.I)
+KIND = {"p": "points", "r": "rebounds", "a": "assists", "b": "blocks", "s": "steals"}
+STOP_RE = re.compile(r"game of the week|last week|key stat", re.I)
+
+
+def season_stats(a):
+    """Lit les 3 statistiques qui suivent le lien « Season stats », quelle que soit la mise en page."""
+    buf = ""
+    for t in a.find_all_next(string=True, limit=120):
+        buf += " " + t.strip()
+        cut = STOP_RE.split(buf)[0]
+        found = STAT_RE.findall(cut)
+        if len(found) >= 3:
+            return [[v, LABELS[KIND[k[0].lower()]]] for v, k in found[:3]], cut
+        if len(cut) < len(buf) or len(buf) > 600:
+            break
+    return [], re.sub(r"\s+", " ", buf)[:200]
+
+
+def last_week(a):
+    """Lit le rang de la semaine précédente (None si « Not ranked »)."""
+    buf = ""
+    for t in a.find_all_next(string=True, limit=20):
+        buf += " " + t.strip()
+        m = re.search(r"No\.\s*(\d+)", buf)
+        if m:
+            return int(m.group(1))
+        if re.search(r"not\s+ranked|unranked", buf, re.I) or len(buf) > 120:
+            return None
+    return None
+
+
 def parse(html: str):
     soup = BeautifulSoup(html, "html.parser")
 
@@ -112,14 +146,11 @@ def parse(html: str):
         if not pid:
             sys.exit(f"Identifiant NBA introuvable pour {name}.")
 
-        stats_txt = a.parent.get_text(" ", strip=True)
-        stats = [[val, LABELS[kind.lower()]]
-                 for val, kind in re.findall(r"(\d+(?:\.\d+)?)\s+(points|rebounds|assists|blocks|steals)",
-                                             stats_txt, re.I)][:3]
+        stats, stats_txt = season_stats(a)
         if len(stats) < 3:
-            sys.exit(f"Statistiques illisibles pour {name} : {stats_txt!r}")
+            sys.exit(f"Statistiques illisibles pour {name} : {stats_txt!r}\nHTML autour du lien : {str(a.parent)[:300]!r}")
 
-        prev = re.search(r"No\.\s*(\d+)", w.parent.get_text(" ", strip=True))
+        prev = last_week(w)
 
         tid, color = TEAMS.get(team) or next(
             (v for k, v in TEAMS.items() if team in k or k in team), (0, "334155"))
@@ -127,7 +158,7 @@ def parse(html: str):
             print(f"Attention : équipe inconnue « {team} »", file=sys.stderr)
 
         players.append({"n": name, "t": team, "tid": tid, "pid": int(pid.group(1)), "c": color,
-                        "prev": int(prev.group(1)) if prev else None, "s": stats})
+                        "prev": prev, "s": stats})
     return players
 
 
